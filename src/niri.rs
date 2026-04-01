@@ -5116,10 +5116,15 @@ impl Niri {
         let frame_callback_time = get_monotonic_time();
 
         self.layout.with_windows_mut(|mapped, _| {
+            let throttle = if mapped.rules().disable_offscreen_frame_throttle {
+                Some(Duration::ZERO)
+            } else {
+                FRAME_CALLBACK_THROTTLE
+            };
             mapped.send_frame(
                 output,
                 frame_callback_time,
-                FRAME_CALLBACK_THROTTLE,
+                throttle,
                 |_, _| None,
             );
         });

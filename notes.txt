@@ -1,0 +1,22 @@
+QMD Collection Setup
+====================
+
+Created a QMD collection for this repo using:
+
+    qmd collection add /home/sidney/code/niri --name niri --mask '**/*.{rs,toml,md,yml,yaml}'
+
+This indexes 224 files (Rust source, TOML configs, Markdown docs, and YAML files).
+
+The --mask flag sets the glob pattern (undocumented in the help text; found by inspecting the source).
+Default pattern is **/*.md — use --mask to override.
+
+To enable semantic/vector search, run:
+
+    qmd embed
+
+Useful search commands:
+
+    qmd search "keyword"              # fast BM25 keyword search
+    qmd query "natural language"      # hybrid search with reranking (best quality)
+    qmd vsearch "concept"             # vector/semantic search only
+    qmd search "something" -c niri    # scope to this collection
