@@ -119,6 +119,9 @@ pub struct ResolvedWindowRules {
 
     /// Override whether to set the Tiled xdg-toplevel state on the window.
     pub tiled_state: Option<bool>,
+
+    /// Whether to disable the ~1fps frame callback throttle for offscreen windows.
+    pub disable_offscreen_frame_throttle: bool,
 }
 
 impl<'a> WindowRef<'a> {
@@ -295,6 +298,9 @@ impl ResolvedWindowRules {
                 }
                 if let Some(x) = rule.tiled_state {
                     resolved.tiled_state = Some(x);
+                }
+                if let Some(x) = rule.disable_offscreen_frame_throttle {
+                    resolved.disable_offscreen_frame_throttle |= x;
                 }
             }
 
