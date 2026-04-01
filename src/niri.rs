@@ -5057,6 +5057,33 @@ impl Niri {
             );
         }
 
+        // Send frame callbacks to offscreen windows with disable_offscreen_frame_throttle
+        // so they can render at monitor refresh rate instead of the ~1fps fallback timer rate.
+        let mut offscreen_windows_to_notify = vec![];
+        self.layout.with_windows(|mapped, current_output, _, _| {
+            if mapped.rules().disable_offscreen_frame_throttle {
+                // Check if this window is on the current output
+                let on_current_output = current_output.as_ref().map(|o| &**o) == Some(output);
+                if !on_current_output {
+                    offscreen_windows_to_notify.push(mapped.id());
+                }
+            }
+        });
+
+        for id in offscreen_windows_to_notify {
+            self.layout.with_windows_mut(|mapped, _| {
+                if mapped.id() == id && mapped.rules().disable_offscreen_frame_throttle {
+                    // Send frame callback with zero throttle to allow rendering at monitor refresh rate
+                    mapped.send_frame(
+                        output,
+                        frame_callback_time,
+                        Some(Duration::ZERO),
+                        |_, _| Some(output.clone()),
+                    );
+                }
+            });
+        }
+
         for surface in layer_map_for_output(output).layers() {
             surface.send_frame(
                 output,

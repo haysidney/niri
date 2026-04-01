@@ -28,10 +28,12 @@ Changes are deployed to the system niri install via a Portage user patch.
 The patch is based on the `disable-offscreen-frame-throttle-v25.11` branch,
 which is rebased onto the `v25.11` tag to match `gui-wm/niri-25.11-r1`.
 
-After any changes to the v25.11 branch, remind the user to regenerate the patch and rebuild:
+After any changes to the v25.11 branch, remind the user to regenerate the patch and rebuild.
+**Important:** Check the number of commits on the branch and use the correct `-N` value in format-patch.
+For example, if there are 2 commits, use `-2` instead of `-1`.
 
 ```bash
-git -C ~/code/niri format-patch -1 disable-offscreen-frame-throttle-v25.11 --stdout | sudo tee /etc/portage/patches/gui-wm/niri/disable-offscreen-frame-throttle.patch
+git -C ~/code/niri format-patch -N disable-offscreen-frame-throttle-v25.11 --stdout | sudo tee /etc/portage/patches/gui-wm/niri/disable-offscreen-frame-throttle.patch
 sudo emerge -1 gui-wm/niri
 ```
 
