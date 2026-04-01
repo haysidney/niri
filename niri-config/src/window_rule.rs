@@ -73,7 +73,7 @@ pub struct WindowRule {
     #[knuffel(child, unwrap(argument))]
     pub tiled_state: Option<bool>,
     #[knuffel(child, unwrap(argument))]
-    pub disable_offscreen_frame_throttle: Option<bool>,
+    pub offscreen_frame_throttle_rate: Option<u32>,
 }
 
 #[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]

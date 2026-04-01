@@ -2077,7 +2077,7 @@ impl State {
                     .to_physical_precise_up(scale);
 
                 // Save info needed after mapped/output borrows are released.
-                let disable_throttle = mapped.rules().disable_offscreen_frame_throttle;
+                let offscreen_throttle = mapped.rules().offscreen_frame_throttle;
                 let output_clone = output.clone();
 
                 match cast.ensure_size(bbox.size) {
@@ -2110,20 +2110,20 @@ impl State {
                 // Release the immutable layout borrow so with_windows_mut can proceed.
                 drop(windows);
 
-                // For windows with disable_offscreen_frame_throttle, send a frame callback
+                // For windows with offscreen_frame_throttle_rate, send a frame callback
                 // after each cast frame to drive rendering at cast rate rather than ~1fps.
-                if frame_rendered && disable_throttle {
+                if frame_rendered && offscreen_throttle.is_some() {
                     let frame_callback_time = get_monotonic_time();
                     self.niri.layout.with_windows_mut(|mapped, _| {
-                        if mapped.id().get() == id
-                            && mapped.rules().disable_offscreen_frame_throttle
-                        {
-                            mapped.send_frame(
-                                &output_clone,
-                                frame_callback_time,
-                                Some(Duration::ZERO),
-                                |_, _| None,
-                            );
+                        if mapped.id().get() == id {
+                            if let Some(throttle) = mapped.rules().offscreen_frame_throttle {
+                                mapped.send_frame(
+                                    &output_clone,
+                                    frame_callback_time,
+                                    Some(throttle),
+                                    |_, _| None,
+                                );
+                            }
                         }
                     });
                 }
@@ -5057,11 +5057,11 @@ impl Niri {
             );
         }
 
-        // Send frame callbacks at full refresh rate to windows with disable_offscreen_frame_throttle
+        // Send frame callbacks at the configured rate to windows with offscreen_frame_throttle_rate
         // that are on this output, so they can render regardless of visibility (workspace, scroll, etc).
         let mut windows_to_notify = vec![];
         self.layout.with_windows(|mapped, current_output, _, _| {
-            if mapped.rules().disable_offscreen_frame_throttle {
+            if mapped.rules().offscreen_frame_throttle.is_some() {
                 if let Some(current_out) = current_output {
                     if current_out == output {
                         windows_to_notify.push(mapped.id());
@@ -5073,13 +5073,14 @@ impl Niri {
         for id in windows_to_notify {
             self.layout.with_windows_mut(|mapped, _| {
                 if mapped.id() == id {
-                    // Send frame callback with zero throttle, forcing it to be sent regardless of visibility
-                    mapped.send_frame(
-                        output,
-                        frame_callback_time,
-                        Some(Duration::ZERO),
-                        |_, _| Some(output.clone()),
-                    );
+                    if let Some(throttle) = mapped.rules().offscreen_frame_throttle {
+                        mapped.send_frame(
+                            output,
+                            frame_callback_time,
+                            Some(throttle),
+                            |_, _| Some(output.clone()),
+                        );
+                    }
                 }
             });
         }
@@ -5143,11 +5144,7 @@ impl Niri {
         let frame_callback_time = get_monotonic_time();
 
         self.layout.with_windows_mut(|mapped, _| {
-            let throttle = if mapped.rules().disable_offscreen_frame_throttle {
-                Some(Duration::ZERO)
-            } else {
-                FRAME_CALLBACK_THROTTLE
-            };
+            let throttle = mapped.rules().offscreen_frame_throttle.map(Some).unwrap_or(FRAME_CALLBACK_THROTTLE);
             mapped.send_frame(
                 output,
                 frame_callback_time,
@@ -5354,7 +5351,7 @@ impl Niri {
                 .bbox_with_popups()
                 .to_physical_precise_up(scale);
 
-            let disable_throttle = mapped.rules().disable_offscreen_frame_throttle;
+            let offscreen_throttle = mapped.rules().offscreen_frame_throttle;
 
             match cast.ensure_size(bbox.size) {
                 Ok(CastSizeChange::Ready) => (),
@@ -5374,28 +5371,28 @@ impl Niri {
 
             if cast.dequeue_buffer_and_render(renderer, &elements, bbox.size, scale) {
                 cast.last_frame_time = target_presentation_time;
-                if disable_throttle {
+                if offscreen_throttle.is_some() {
                     throttle_callbacks.push(id);
                 }
             }
         }
         self.casts = casts;
 
-        // For windows with disable_offscreen_frame_throttle, send a frame callback after each
+        // For windows with offscreen_frame_throttle_rate, send a frame callback after each
         // cast frame to drive rendering at cast rate rather than the ~1fps fallback rate.
         if !throttle_callbacks.is_empty() {
             let frame_callback_time = get_monotonic_time();
             for id in throttle_callbacks {
                 self.layout.with_windows_mut(|mapped, _| {
-                    if mapped.id().get() == id
-                        && mapped.rules().disable_offscreen_frame_throttle
-                    {
-                        mapped.send_frame(
-                            output,
-                            frame_callback_time,
-                            Some(Duration::ZERO),
-                            |_, _| None,
-                        );
+                    if mapped.id().get() == id {
+                        if let Some(throttle) = mapped.rules().offscreen_frame_throttle {
+                            mapped.send_frame(
+                                output,
+                                frame_callback_time,
+                                Some(throttle),
+                                |_, _| None,
+                            );
+                        }
                     }
                 });
             }
