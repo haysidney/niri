@@ -1,4 +1,5 @@
 use std::cmp::{max, min};
+use std::time::Duration;
 
 use niri_config::utils::MergeWith as _;
 use niri_config::window_rule::{Match, WindowRule};
@@ -119,6 +120,9 @@ pub struct ResolvedWindowRules {
 
     /// Override whether to set the Tiled xdg-toplevel state on the window.
     pub tiled_state: Option<bool>,
+
+    /// Throttle duration for offscreen frame callbacks; None means use the default ~1fps throttle.
+    pub offscreen_frame_throttle: Option<Duration>,
 
     /// Background effect configuration.
     pub background_effect: BackgroundEffect,
@@ -301,6 +305,13 @@ impl ResolvedWindowRules {
                 }
                 if let Some(x) = rule.tiled_state {
                     resolved.tiled_state = Some(x);
+                }
+                if let Some(fps) = rule.offscreen_frame_throttle_rate {
+                    resolved.offscreen_frame_throttle = Some(if fps == 0 {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_secs(1) / fps
+                    });
                 }
 
                 resolved

@@ -5062,11 +5062,11 @@ impl Niri {
             );
         }
 
-        // Send frame callbacks at full refresh rate to windows with disable_offscreen_frame_throttle
+        // Send frame callbacks at the configured rate to windows with offscreen_frame_throttle_rate
         // that are on this output, so they can render regardless of visibility (workspace, scroll, etc).
         let mut windows_to_notify = vec![];
         self.layout.with_windows(|mapped, current_output, _, _| {
-            if mapped.rules().disable_offscreen_frame_throttle {
+            if mapped.rules().offscreen_frame_throttle.is_some() {
                 if let Some(current_out) = current_output {
                     if current_out == output {
                         windows_to_notify.push(mapped.id());
@@ -5078,13 +5078,14 @@ impl Niri {
         for id in windows_to_notify {
             self.layout.with_windows_mut(|mapped, _| {
                 if mapped.id() == id {
-                    // Send frame callback with zero throttle, forcing it to be sent regardless of visibility
-                    mapped.send_frame(
-                        output,
-                        frame_callback_time,
-                        Some(Duration::ZERO),
-                        |_, _| Some(output.clone()),
-                    );
+                    if let Some(throttle) = mapped.rules().offscreen_frame_throttle {
+                        mapped.send_frame(
+                            output,
+                            frame_callback_time,
+                            Some(throttle),
+                            |_, _| Some(output.clone()),
+                        );
+                    }
                 }
             });
         }
@@ -5148,11 +5149,7 @@ impl Niri {
         let frame_callback_time = get_monotonic_time();
 
         self.layout.with_windows_mut(|mapped, _| {
-            let throttle = if mapped.rules().disable_offscreen_frame_throttle {
-                Some(Duration::ZERO)
-            } else {
-                FRAME_CALLBACK_THROTTLE
-            };
+            let throttle = mapped.rules().offscreen_frame_throttle.map(Some).unwrap_or(FRAME_CALLBACK_THROTTLE);
             mapped.send_frame(
                 output,
                 frame_callback_time,
@@ -5284,6 +5281,151 @@ impl Niri {
         }
 
         feedback
+    }
+
+    #[cfg(feature = "xdp-gnome-screencast")]
+    fn render_for_screen_cast(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        target_presentation_time: Duration,
+    ) {
+        let _span = tracy_client::span!("Niri::render_for_screen_cast");
+
+        let target = CastTarget::Output(output.downgrade());
+
+        let size = output.current_mode().unwrap().size;
+        let transform = output.current_transform();
+        let size = transform.transform_size(size);
+
+        let scale = Scale::from(output.current_scale().fractional_scale());
+
+        let mut elements = None;
+        let mut casts_to_stop = vec![];
+
+        let mut casts = mem::take(&mut self.casts);
+        for cast in &mut casts {
+            if !cast.is_active() {
+                continue;
+            }
+
+            if cast.target != target {
+                continue;
+            }
+
+            match cast.ensure_size(size) {
+                Ok(CastSizeChange::Ready) => (),
+                Ok(CastSizeChange::Pending) => continue,
+                Err(err) => {
+                    warn!("error updating stream size, stopping screencast: {err:?}");
+                    casts_to_stop.push(cast.session_id);
+                }
+            }
+
+            if cast.check_time_and_schedule(output, target_presentation_time) {
+                continue;
+            }
+
+            // FIXME: Hidden / embedded / metadata cursor
+            let elements = elements.get_or_insert_with(|| {
+                self.render(renderer, output, true, RenderTarget::Screencast)
+            });
+
+            if cast.dequeue_buffer_and_render(renderer, elements, size, scale) {
+                cast.last_frame_time = target_presentation_time;
+            }
+        }
+        self.casts = casts;
+
+        for id in casts_to_stop {
+            self.stop_cast(id);
+        }
+    }
+
+    #[cfg(feature = "xdp-gnome-screencast")]
+    fn render_windows_for_screen_cast(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        target_presentation_time: Duration,
+    ) {
+        let _span = tracy_client::span!("Niri::render_windows_for_screen_cast");
+
+        let scale = Scale::from(output.current_scale().fractional_scale());
+
+        let mut casts_to_stop = vec![];
+        let mut throttle_callbacks: Vec<u64> = vec![];
+
+        let mut casts = mem::take(&mut self.casts);
+        for cast in &mut casts {
+            if !cast.is_active() {
+                continue;
+            }
+
+            let CastTarget::Window { id } = cast.target else {
+                continue;
+            };
+
+            let mut windows = self.layout.windows_for_output(output);
+            let Some(mapped) = windows.find(|win| win.id().get() == id) else {
+                continue;
+            };
+
+            let bbox = mapped
+                .window
+                .bbox_with_popups()
+                .to_physical_precise_up(scale);
+
+            let offscreen_throttle = mapped.rules().offscreen_frame_throttle;
+
+            match cast.ensure_size(bbox.size) {
+                Ok(CastSizeChange::Ready) => (),
+                Ok(CastSizeChange::Pending) => continue,
+                Err(err) => {
+                    warn!("error updating stream size, stopping screencast: {err:?}");
+                    casts_to_stop.push(cast.session_id);
+                }
+            }
+
+            if cast.check_time_and_schedule(output, target_presentation_time) {
+                continue;
+            }
+
+            // FIXME: pointer.
+            let elements: Vec<_> = mapped.render_for_screen_cast(renderer, scale).collect();
+
+            if cast.dequeue_buffer_and_render(renderer, &elements, bbox.size, scale) {
+                cast.last_frame_time = target_presentation_time;
+                if offscreen_throttle.is_some() {
+                    throttle_callbacks.push(id);
+                }
+            }
+        }
+        self.casts = casts;
+
+        // For windows with offscreen_frame_throttle_rate, send a frame callback after each
+        // cast frame to drive rendering at cast rate rather than the ~1fps fallback rate.
+        if !throttle_callbacks.is_empty() {
+            let frame_callback_time = get_monotonic_time();
+            for id in throttle_callbacks {
+                self.layout.with_windows_mut(|mapped, _| {
+                    if mapped.id().get() == id {
+                        if let Some(throttle) = mapped.rules().offscreen_frame_throttle {
+                            mapped.send_frame(
+                                output,
+                                frame_callback_time,
+                                Some(throttle),
+                                |_, _| None,
+                            );
+                        }
+                    }
+                });
+            }
+        }
+
+        for id in casts_to_stop {
+            self.stop_cast(id);
+        }
     }
 
     pub fn render_for_screencopy_with_damage(
