@@ -21,6 +21,7 @@ use crate::niri::{CastTarget, Niri, OutputRenderElements, PointerRenderElements,
 use crate::niri_render_elements;
 use crate::render_helpers::{RenderCtx, RenderTarget};
 use crate::utils::{get_monotonic_time, CastSessionId, CastStreamId};
+use crate::layout::LayoutElement;
 use crate::window::mapped::{MappedId, WindowCastRenderElements};
 
 mod pw_utils;
@@ -631,6 +632,7 @@ impl Niri {
         let scale = Scale::from(output.current_scale().fractional_scale());
 
         let mut casts_to_stop = vec![];
+        let mut throttle_callbacks: Vec<u64> = vec![];
 
         let mut casts = mem::take(&mut self.casting.casts);
         for cast in &mut casts {
@@ -651,6 +653,8 @@ impl Niri {
                 .window
                 .bbox_with_popups()
                 .to_physical_precise_up(scale);
+
+            let offscreen_throttle = mapped.rules().offscreen_frame_throttle;
 
             match cast.ensure_size(bbox.size) {
                 Ok(CastSizeChange::Ready) => (),
@@ -696,9 +700,32 @@ impl Niri {
 
             if cast.dequeue_buffer_and_render(renderer, &elements, &cursor_data, bbox.size, scale) {
                 cast.last_frame_time = target_presentation_time;
+                if offscreen_throttle.is_some() {
+                    throttle_callbacks.push(id);
+                }
             }
         }
         self.casting.casts = casts;
+
+        // For windows with offscreen_frame_throttle_rate, send a frame callback after each
+        // cast frame to drive rendering at cast rate rather than the ~1fps fallback rate.
+        if !throttle_callbacks.is_empty() {
+            let frame_callback_time = get_monotonic_time();
+            for id in throttle_callbacks {
+                self.layout.with_windows_mut(|mapped, _| {
+                    if mapped.id().get() == id {
+                        if let Some(throttle) = mapped.rules().offscreen_frame_throttle {
+                            mapped.send_frame(
+                                output,
+                                frame_callback_time,
+                                Some(throttle),
+                                |_, _| None,
+                            );
+                        }
+                    }
+                });
+            }
+        }
 
         for id in casts_to_stop {
             self.stop_cast(id);
