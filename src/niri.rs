@@ -5078,7 +5078,7 @@ impl Niri {
                             output,
                             frame_callback_time,
                             Some(throttle),
-                            |_, _| Some(output.clone()),
+                            |_, _| None,
                         );
                     }
                 }
